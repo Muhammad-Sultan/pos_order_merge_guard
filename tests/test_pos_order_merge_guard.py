@@ -46,6 +46,14 @@ class TestPosOrderMergeGuard(TransactionCase):
         cls.session = cls.env["pos.session"].create({"config_id": cls.config.id})
         cls.session.set_opening_control(0, None)
 
+        # Nothing guarantees a payment method exists: _default_payment_methods()
+        # filters on split_transactions and a matching currency, and can come back
+        # empty on a database without a chart of accounts. Assert here so a missing
+        # method reads as a fixture problem rather than a NOT NULL failure deep in
+        # pos.payment.create.
+        cls.payment_method = cls.config.payment_method_ids[:1]
+        assert cls.payment_method, "Test config needs a payment method"
+
     def _line(self, price, qty=1, line_uuid=None):
         return (0, 0, {
             "uuid": line_uuid or str(uuidlib.uuid4()),
@@ -260,7 +268,7 @@ class TestPosOrderMergeGuard(TransactionCase):
         settled["payment_ids"] = [(0, 0, {
             "uuid": str(uuidlib.uuid4()),
             "amount": 100.0,
-            "payment_method_id": self.config.payment_method_ids[:1].id,
+            "payment_method_id": self.payment_method.id,
         })]
 
         res = self.env["pos.order"].sync_from_ui([settled])
