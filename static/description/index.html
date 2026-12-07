@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>POS Order Merge Guard for Odoo 18</title>
+<meta name="description" content="Stops Odoo 18 Point of Sale from merging two different restaurant orders into one pos.order row when they share a table. Fixes duplicate lines, overwritten receipts and broken refunds."/>
+<meta name="keywords" content="odoo pos order merge, odoo duplicate pos order, pos_restaurant bug, odoo 18 point of sale, restaurant table orders, odoo pos refund wrong order"/>
+<style>
+  :root{--ink:#1a1d21;--ink2:#4a5158;--ink3:#767e87;--line:#e3e6ea;--line2:#eef0f2;--bg2:#f7f8f9;--accent:#714b67;--accent-bg:#f6f0f4;--crit:#9d2f2f;--crit-bg:#fdf3f3;--ok:#2f6b45;--ok-bg:#f2f8f4;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:#fff;color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:780px;margin:0 auto;padding:44px 26px 72px}
+  .kicker{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:12px}
+  h1{font-size:27px;line-height:1.24;margin:0 0 12px;letter-spacing:-.02em;font-weight:680}
+  .dek{font-size:16px;color:var(--ink2);margin:0 0 26px;max-width:60ch}
+  h2{font-size:17px;margin:38px 0 14px;font-weight:660;padding-bottom:8px;border-bottom:1px solid var(--line2)}
+  h3{font-size:14px;margin:22px 0 8px;font-weight:660}
+  p{margin:0 0 13px}
+  code{font-family:var(--mono);font-size:.86em;background:var(--bg2);padding:1px 5px;border-radius:3px;border:1px solid var(--line2)}
+  pre{background:#1e2126;color:#e6e8ea;padding:14px 16px;border-radius:5px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6;margin:0 0 14px}
+  pre .c{color:#8b939c}
+  pre .bad{color:#f0a3a3}
+  pre .good{color:#9ed4ae}
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin:0 0 16px}
+  th{text-align:left;font-weight:640;font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--ink3);padding:0 10px 8px 0;border-bottom:1px solid var(--line)}
+  td{padding:8px 10px 8px 0;border-bottom:1px solid var(--line2);vertical-align:top}
+  tr:last-child td{border-bottom:none}
+  ul{margin:0 0 14px;padding-left:20px}
+  li{margin-bottom:5px}
+  .box{border:1px solid var(--line);border-left:3px solid var(--accent);background:var(--accent-bg);padding:14px 16px;border-radius:0 5px 5px 0;margin:0 0 16px;font-size:14px}
+  .box p{margin:0}
+  .box .h{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:6px}
+  .ok{background:var(--ok-bg);border-left-color:var(--ok)}
+  .ok .h{color:var(--ok)}
+  .crit{background:var(--crit-bg);border-left-color:var(--crit)}
+  .crit .h{color:var(--crit)}
+  footer{margin-top:44px;padding-top:18px;border-top:1px solid var(--line);font-size:12.5px;color:var(--ink3)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="kicker">Odoo 18 &middot; Point of Sale</div>
+  <h1>POS Order Merge Guard</h1>
+  <p class="dek">Stops Odoo from writing a second restaurant order onto the row of a different
+  order that is still open on the same table. Fixes merged lines, overwritten receipts
+  and refunds that land on the wrong order.</p>
+
+  <div class="box crit">
+    <div class="h">The problem</div>
+    <p>In restaurant mode, <code>pos_restaurant</code> looks up the open order with an OR
+    domain: match the UUID, <em>or</em> match any draft on this table. A different order for
+    a busy table matches the second branch, so it is saved as an update to that row instead
+    of as a new order.</p>
+  </div>
+
+  <p>Once the wrong row is picked, the whole incoming payload is written onto it. The
+  surviving row takes the second order's receipt number, keeps the first order's lines and
+  gains the second order's lines. Two bills become one.</p>
+
+  <h2>What it looks like</h2>
+  <p>Two orders, two UUIDs, one table, on Odoo 18 without this module:</p>
+<pre>order A -&gt; pos.order 10710
+order B -&gt; pos.order 10710       <span class="c">same row</span>
+lines on A      : 2              <span class="bad">both orders' items</span>
+pos_reference   : 'Order ...0002' <span class="bad">B overwrote A</span>
+rows with B uuid : 0             <span class="bad">B has no row of its own</span></pre>
+
+  <h2>What it breaks</h2>
+  <ul>
+    <li>Two customers' food on one bill, and one receipt number is destroyed.</li>
+    <li>Money is taken once against a combined total, so one party is effectively unpaid.</li>
+    <li>Refunds resolve by UUID to the merged row and reverse the wrong items.</li>
+    <li>Kitchen tickets disagree with the final receipt.</li>
+    <li>Stock is consumed for both orders but attributed to one.</li>
+  </ul>
+
+  <h2>What the module does</h2>
+  <p>The UUID decides. The table fallback is kept only for payloads that carry no UUID,
+  which is the only case it was ever meant to serve. Modern terminals always send one.</p>
+
+  <table>
+    <tr><th>Incoming payload</th><th>Behaviour</th></tr>
+    <tr><td>UUID known to the server</td><td>That row. Normal update.</td></tr>
+    <tr><td>UUID not known</td><td>A new order. Never the draft on the table.</td></tr>
+    <tr><td>No UUID at all, draft, has table</td><td>Original table fallback, logged.</td></tr>
+  </table>
+
+  <div class="box ok">
+    <div class="h">Nothing in core is patched</div>
+    <p>It is a normal Odoo addon that overrides one method. Odoo updates will not revert it,
+    and uninstalling restores stock behaviour.</p>
+  </div>
+
+  <h2>After installing</h2>
+  <p>Two different orders on one table produce two rows:</p>
+<pre>order A -&gt; pos.order 10717
+order B -&gt; pos.order 10718      <span class="good">separate rows</span>
+lines on A      : 1             <span class="good">only A's items</span>
+pos_reference   : 'Order ...0001' <span class="good">A keeps its receipt</span>
+rows with B uuid : 1            <span class="good">B has its own row</span></pre>
+
+  <h3>Normal edits still update in place</h3>
+  <p>Adding lines to an order that has already synced updates the same row. Settling a
+  draft, including a delivery order that is punched first and paid later, keeps the row the
+  draft already occupies. There are tests for both.</p>
+
+  <h2>Who this is for</h2>
+  <p>Restaurants and delivery kitchens running <code>pos_restaurant</code> on Odoo 18, where
+  waiters leave orders open on a table and more than one order can be punched against it
+  before either is paid. Common with handhelds, multiple terminals per floor, and flaky
+  venue WiFi.</p>
+
+  <h2>Requirements</h2>
+  <p>Odoo 18.0, <code>point_of_sale</code>, <code>pos_restaurant</code>. No other dependency.
+  No configuration, no new fields, install and it is active.</p>
+
+  <div class="box">
+    <div class="h">One caveat</div>
+    <p>If a terminal is old enough to sync orders without a UUID, it still takes the legacy
+    fallback and can merge. Check before relying on this as a complete guard.</p>
+  </div>
+
+  <footer>
+    Licensed AGPL-3. Tested against Odoo 18.0 with 7 module tests, plus 137 Point of Sale
+    order tests run with the module installed.
+  </footer>
+
+</div>
+</body>
+</html>

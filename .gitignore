@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Tooling
+.commandcode/
+.vscode/
+.idea/
+
+# Local artefacts
+*.zip
+*.log
+
+# Internal incident material — contains production server names,
+# order references, amounts and backup paths. Never publish.
+pos-order-merge-incident-report.html
