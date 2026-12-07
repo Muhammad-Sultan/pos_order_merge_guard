@@ -40,7 +40,6 @@ class TestPosOrderMergeGuard(TransactionCase):
             "available_in_pos": True,
             "list_price": 100.0,
             "type": "consu",
-            "taxes_id": [(5, 0, 0)],
         })
 
         cls.session = cls.env["pos.session"].create({"config_id": cls.config.id})
@@ -51,8 +50,13 @@ class TestPosOrderMergeGuard(TransactionCase):
         # empty on a database without a chart of accounts. Assert here so a missing
         # method reads as a fixture problem rather than a NOT NULL failure deep in
         # pos.payment.create.
+        #
+        # Raised explicitly rather than cls.assertTrue(cond, msg): this is a
+        # classmethod, so cls.assertTrue does not bind cls to self, making cond the
+        # self argument and msg the expression, which is always truthy.
         cls.payment_method = cls.config.payment_method_ids[:1]
-        assert cls.payment_method, "Test config needs a payment method"
+        if not cls.payment_method:
+            raise AssertionError("Test config needs a payment method")
 
     def _line(self, price, qty=1, line_uuid=None):
         return (0, 0, {
